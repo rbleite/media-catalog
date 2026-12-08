@@ -109,3 +109,10 @@ def test_emulator_folders_are_not_game_folders():
     assert all("/Roms/" in d for d in dirs)
     assert len(games) == 3
 
+
+def test_the_epoch_placeholder_is_not_a_year(tmp_path: Path):
+    gl = tmp_path / "gamelist.xml"
+    gl.write_text("<gameList><game><path>./x.zip</path><name>X</name>"
+                  "<releasedate>19700101T000000</releasedate></game></gameList>")
+    assert read_gamelist(gl)["x.zip"]["year"] is None
+

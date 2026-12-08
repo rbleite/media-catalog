@@ -551,6 +551,29 @@ with st.sidebar.expander("💾 Correções (backup/restauro)", expanded=False):
         except Exception as e:
             st.error(str(e)[:200])
 
+# Static HTML site — the catalogue as a page anyone can open, covers copied
+with st.sidebar.expander("🌐 Exportar como página HTML", expanded=False):
+    st.caption("Cria uma pasta com `index.html` + `covers/`: abre em qualquer "
+               "browser, sem internet nem esta app. Pesquisa, filtros e "
+               "detalhe de cada título; cópias em várias drives juntas.")
+    _html_out = st.text_input("Pasta de destino",
+                              value=str(Path.home() / "Downloads" / "media-catalog-html"),
+                              key="html_out")
+    _html_hidden = st.checkbox("Incluir títulos ocultos", value=False,
+                               key="html_hidden")
+    if st.button("🌐 Exportar HTML", use_container_width=True):
+        from media_catalog import html_export as _hx
+        _hp = st.progress(0.0, text="A copiar capas…")
+        res = _hx.export_html(
+            conn, Path(_html_out).expanduser(), include_hidden=_html_hidden,
+            progress=lambda i, n: _hp.progress(i / max(n, 1),
+                                               text=f"A copiar capas… {i}/{n}"))
+        st.success(f"✓ {res['titles']:,} títulos · {res['covers']:,} capas · "
+                   f"{res['bytes'] / 1048576:.0f} MB")
+        st.code(res["path"], language=None)
+        if res["missing_covers"]:
+            st.caption(f"{res['missing_covers']} capa(s) não encontradas.")
+
 # Portable bundle — the whole result of enrichment (metadata AND the cover
 # images) in one file. The receiving machine needs no API keys, no drive-xray
 # index and no cloud folder: the work was already paid for once.

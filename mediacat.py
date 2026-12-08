@@ -157,6 +157,18 @@ def cmd_export_bundle(args) -> None:
           "python mediacat.py import-bundle <file>", file=sys.stderr)
 
 
+def cmd_export_html(args) -> None:
+    from media_catalog import html_export
+    conn = C.open_catalog(Path(args.catalog))
+    res = html_export.export_html(conn, Path(args.out).expanduser(),
+                                  include_hidden=args.hidden)
+    print(f"exported {res['titles']} titles + {res['covers']} covers "
+          f"({res['bytes'] / 1048576:.0f} MB) -> {res['path']}", file=sys.stderr)
+    if res["missing_covers"]:
+        print(f"  {res['missing_covers']} cover(s) not found on this machine",
+              file=sys.stderr)
+
+
 def cmd_import_bundle(args) -> None:
     conn = C.open_catalog(Path(args.catalog))
     res = C.import_bundle(conn, Path(args.file))
@@ -242,6 +254,14 @@ def main() -> None:
     pb.add_argument("out", nargs="?", default="media-catalog-bundle.zip",
                     help="output .zip (default: media-catalog-bundle.zip)")
 
+    ph = sub.add_parser("export-html",
+                        help="static HTML site (index.html + covers/), "
+                             "works offline")
+    ph.add_argument("out", nargs="?", default="~/Downloads/media-catalog-html",
+                    help="output folder (default: ~/Downloads/media-catalog-html)")
+    ph.add_argument("--hidden", action="store_true",
+                    help="also include titles hidden as junk")
+
     pib = sub.add_parser("import-bundle",
                          help="apply a bundle — no API keys needed")
     pib.add_argument("file", help="bundle .zip from export-bundle")
@@ -261,6 +281,7 @@ def main() -> None:
         "tags": cmd_tags, "nfo": cmd_nfo, "gamelist": cmd_gamelist, "export-patch": cmd_export_patch,
         "import-patch": cmd_import_patch, "export-bundle": cmd_export_bundle,
         "import-bundle": cmd_import_bundle,
+        "export-html": cmd_export_html,
         "covers-migrate": cmd_covers_migrate,
     }
 
@@ -271,7 +292,7 @@ def main() -> None:
     # are listed explicitly because copying the file to read it would be pure
     # waste.
     from media_catalog import staging as _staging
-    READERS = {"summary", "export-patch", "export-bundle"}
+    READERS = {"summary", "export-patch", "export-bundle", "export-html"}
     if args.cmd in READERS:
         handlers[args.cmd](args)
     else:

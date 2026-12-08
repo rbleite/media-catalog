@@ -148,7 +148,7 @@ def test_the_read_only_commands_are_a_known_short_list():
     m = re.search(r'READERS = \{([^}]*)\}', src)
     assert m, "the READERS set vanished"
     names = set(re.findall(r'"([a-z0-9-]+)"', m.group(1)))
-    assert names == {"summary", "export-patch", "export-bundle"}, names
+    assert names == {"summary", "export-patch", "export-bundle", "export-html"}, names
 
 
 def test_a_real_command_writes_locally_and_publishes(tmp_path, monkeypatch):

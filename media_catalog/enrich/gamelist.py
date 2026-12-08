@@ -57,7 +57,8 @@ def read_gamelist(path: Path) -> dict[str, dict]:
             continue
         year = None
         m = re.match(r"(\d{4})", g.get("releasedate") or "")
-        if m and 1970 <= int(m.group(1)) <= 2100:
+        # 1970 is the front-end default for "no date" (Unix epoch), not a year
+        if m and 1970 < int(m.group(1)) <= 2100:
             year = int(m.group(1))
         name = _LIST_NUMBER_RE.sub("", g.get("name") or "").strip()
         out[_key(g["path"])] = {
