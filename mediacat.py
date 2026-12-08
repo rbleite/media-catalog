@@ -117,6 +117,20 @@ def cmd_nfo(args) -> None:
           file=sys.stderr)
 
 
+def cmd_gamelist(args) -> None:
+    from media_catalog.enrich import gamelist
+    roots = D.drive_roots()
+    if not roots:
+        sys.exit("no drive-xray drives mounted right now — plug one in and retry")
+    print("mounted drives: " + ", ".join(roots), file=sys.stderr)
+    conn = C.open_catalog(Path(args.catalog))
+    res = gamelist.enrich_gamelist(conn, roots, force=args.force)
+    print(f"\ngamelist: {res['updated']} games updated · {res['covers']} covers "
+          f"· {res['no_list']} not in any gamelist · "
+          f"{res['skipped_offline']} offline / {res['total']} total",
+          file=sys.stderr)
+
+
 def cmd_export_patch(args) -> None:
     conn = C.open_catalog(Path(args.catalog))
     data = C.export_overrides(conn)
@@ -210,6 +224,12 @@ def main() -> None:
     pn.add_argument("--force", action="store_true",
                     help="also re-match movies already corrected by hand (manual=1)")
 
+    pg = sub.add_parser("gamelist",
+                        help="game titles + box art from EmulationStation "
+                             "gamelist.xml on mounted drives")
+    pg.add_argument("--force", action="store_true",
+                    help="also retitle games already matched online")
+
     pe = sub.add_parser("export-patch", help="save manual overrides to a JSON patch")
     pe.add_argument("out", nargs="?", default="overrides.json",
                     help="output file (default: overrides.json)")
@@ -238,7 +258,7 @@ def main() -> None:
         print(f"  {msg}", file=sys.stderr)
     handlers = {
         "scan": cmd_scan, "summary": cmd_summary, "id3": cmd_id3,
-        "tags": cmd_tags, "nfo": cmd_nfo, "export-patch": cmd_export_patch,
+        "tags": cmd_tags, "nfo": cmd_nfo, "gamelist": cmd_gamelist, "export-patch": cmd_export_patch,
         "import-patch": cmd_import_patch, "export-bundle": cmd_export_bundle,
         "import-bundle": cmd_import_bundle,
         "covers-migrate": cmd_covers_migrate,

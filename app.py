@@ -418,6 +418,25 @@ if st.sidebar.button(
 if not _id3_roots:
     st.sidebar.caption("🎞️ Tags de vídeo: nenhuma drive montada agora.")
 
+# gamelist.xml — real names + box art for ROMs (arcade zips are short names)
+if st.sidebar.button(
+        "🕹️ Nomes de jogos via gamelist.xml (drives montadas)",
+        disabled=not _id3_roots,
+        help=("Lê os gamelist.xml do EmulationStation/Batocera: dá o nome real "
+              "a ROMs como sf2.zip → Street Fighter II, e usa as imagens "
+              "locais como capa. Só nas drives ligadas: "
+              + (", ".join(_id3_roots) or "nenhuma montada"))):
+    from media_catalog.enrich import gamelist as _gl
+    prog = st.sidebar.progress(0.0, text="A ler gamelist.xml…")
+    def _cbgl(i, n, u, cv):
+        prog.progress(i / max(n, 1), text=f"{i}/{n} · {u} jogos · {cv} capas")
+    res = _staged(_gl.enrich_gamelist, _id3_roots, progress=_cbgl)
+    st.sidebar.success(f"✓ {res['updated']} jogos · {res['covers']} capas "
+                       f"({res['no_list']} fora de gamelists, "
+                       f"{res['skipped_offline']} offline)")
+    st.cache_resource.clear()
+    st.rerun()
+
 # NFO sidecars — exact IMDb match for movies whose drive is mounted
 if config.has_tmdb():
     _nfo_force = st.sidebar.checkbox("↻ Re-igualar corrigidos (NFO)", value=False,

@@ -139,6 +139,235 @@ GAME_ROOTS: list[tuple[str, str, str]] = [
     ("Consolas/ROMS/DS", "DS", "file"),
 ]
 
+# --- emulator front-end layouts (EmulationStation / Batocera / RetroArch) --
+# A card or drive set up for a front-end has one folder per system, named by
+# its short code (snes, gba, mame, cps2…), with the ROMs straight inside —
+# arcade ones zipped. GAME_ROOTS above are fixed paths of other drives, so a
+# card laid out like this came out as zero games.
+_ARC = frozenset({"zip", "7z", "chd"})
+# disc images: the descriptor counts as the game, its track files do not
+_DISC_MAIN = frozenset({"cue", "m3u", "gdi", "ccd", "chd", "iso", "pbp",
+                        "cso", "cdi", "mds", "rvz", "wbfs", "gcm", "ciso",
+                        "wia", "wux", "wua", "rpx", "nsp", "xci"})
+_DISC_TRACK = frozenset({"bin", "img", "sub", "raw", "wav", "mdf"})
+
+
+def _sys(platform: str, *exts: str, disc: bool = False):
+    return platform, frozenset(exts) | (_DISC_MAIN if disc else frozenset()), disc
+
+
+SYSTEM_FOLDERS: dict[str, tuple[str, frozenset, bool]] = {
+    # arcade — one zip per game, named by the MAME short name
+    **{k: _sys("Arcade", *_ARC) for k in (
+        "mame", "fbneo", "fba", "arcade", "varcade", "cps1", "cps2", "cps3",
+        "neogeo", "naomi", "naomi2", "atomiswave", "mame2003",
+        "mame2003-plus", "mame2010", "daphne", "model2", "model3")},
+    "nes": _sys("NES", "nes", "fds", "unf", "unif", "zip", "7z"),
+    "fds": _sys("NES", "fds", "zip"),
+    "snes": _sys("SNES", "smc", "sfc", "fig", "swc", "bs", "zip", "7z"),
+    "sfc": _sys("SNES", "smc", "sfc", "zip", "7z"),
+    "gb": _sys("Game Boy", "gb", "zip", "7z"),
+    "gbc": _sys("Game Boy Color", "gbc", "gb", "zip", "7z"),
+    "gba": _sys("GBA", "gba", "zip", "7z"),
+    "n64": _sys("N64", "n64", "z64", "v64", "zip", "7z"),
+    "nds": _sys("DS", "nds", "zip", "7z"),
+    "3ds": _sys("3DS", "3ds", "cia", "cci", "cxi", "3dsx"),
+    "gc": _sys("GameCube", disc=True), "ngc": _sys("GameCube", disc=True),
+    "gamecube": _sys("GameCube", disc=True),
+    "wii": _sys("Wii", disc=True), "wii&ngc": _sys("Wii", disc=True),
+    "wiiu": _sys("WiiU", disc=True),
+    "switch": _sys("Switch", "nsp", "xci", "nsz", "xcz"),
+    "megadrive": _sys("Mega Drive", "md", "gen", "bin", "smd", "68k", "sgd",
+                      "zip", "7z"),
+    "genesis": _sys("Mega Drive", "md", "gen", "bin", "smd", "zip", "7z"),
+    "mastersystem": _sys("Master System", "sms", "zip", "7z"),
+    "gamegear": _sys("Game Gear", "gg", "zip", "7z"),
+    "sega32x": _sys("32X", "32x", "zip", "7z"),
+    "segacd": _sys("Mega CD", disc=True),
+    "saturn": _sys("Saturn", disc=True), "ss": _sys("Saturn", disc=True),
+    "dreamcast": _sys("Dreamcast", disc=True),
+    "psx": _sys("PS1", disc=True), "ps1": _sys("PS1", disc=True),
+    "ps2": _sys("PS2", disc=True),
+    "psp": _sys("PSP", disc=True),
+    "pcengine": _sys("PC Engine", "pce", "zip", "7z"),
+    "pcenginecd": _sys("PC Engine CD", disc=True),
+    "tg16": _sys("PC Engine", "pce", "zip", "7z"),
+    "msx": _sys("MSX", "rom", "mx1", "mx2", "dsk", "cas", "zip"),
+    "msx1": _sys("MSX", "rom", "mx1", "dsk", "cas", "zip"),
+    "msx2": _sys("MSX2", "rom", "mx2", "dsk", "cas", "zip"),
+    "msx2+": _sys("MSX2+", "rom", "mx2", "dsk", "cas", "zip"),
+    "wswan": _sys("WonderSwan", "ws", "zip"),
+    "wswanc": _sys("WonderSwan Color", "wsc", "zip"),
+    "ngp": _sys("Neo Geo Pocket", "ngp", "zip"),
+    "ngpc": _sys("Neo Geo Pocket Color", "ngc", "ngpc", "zip"),
+    "atari2600": _sys("Atari 2600", "a26", "bin", "zip"),
+    "atari7800": _sys("Atari 7800", "a78", "zip"),
+    "lynx": _sys("Lynx", "lnx", "zip"),
+    "pico8": _sys("PICO-8", "p8"),          # carts are .p8 or .p8.png
+    "openbor": _sys("OpenBOR", "pak"),
+}
+# front-end media / emulator data living inside a system folder
+_FRONTEND_SKIP_DIRS = {"images", "image", "video", "videos", "media", "manuals",
+                       "snap", "snaps", "boxart", "wheel", "marquees",
+                       "screenshots", "titles", "thumbnails", "downloaded_images",
+                       "cfg", "saves", "states", "hi", "nvram", "diff"}
+# a system-named folder under one of these is emulator files, bios or saves
+_NOT_ROM_PARENTS = {"emulators", "emulator", "cores", "bios", "system",
+                    "saves", "states", "config", "configs", "plugins"}
+# the user's own ordering ("001 Donkey Kong Country 2") — stripped from titles
+_LIST_NUMBER_RE = re.compile(r"^\d{1,3}\s+(?=\S)")
+# zero-padded ("049 Aero Star") is a list number even in a mostly-unnumbered
+# folder; 007 is the one title that really starts that way
+_PADDED_NUMBER_RE = re.compile(r"^(?!007\b)0\d{1,2}\s+(?=\S)")
+_DISC_TAG_RE = re.compile(r"\s*[\(\[](?:disc|disk|cd|track)\s*\d+[^\)\]]*[\)\]]", re.I)
+
+
+def _rom_ext(base: str) -> str:
+    low = base.lower()
+    return "p8" if low.endswith(".p8.png") else _ext(base)
+
+
+def _ancestor_in(rel: str, dirs) -> str | None:
+    """The nearest ancestor folder of `rel` (or rel itself) that is in dirs.
+    Walks the path instead of testing every folder, so it stays cheap on
+    indexes with millions of rows."""
+    while rel:
+        if rel in dirs:
+            return rel
+        cut = rel.rfind("/")
+        if cut < 0:
+            return None
+        rel = rel[:cut]
+    return None
+
+
+def frontend_systems(rows) -> dict[str, tuple[str, frozenset, bool]]:
+    """rel_path of each folder laid out for an emulator front-end -> system.
+
+    A folder counts when its name is a known system code AND it looks like a
+    front-end layout: it holds a gamelist.xml, or it sits next to at least two
+    other system folders. A folder called `gb` or `ss` somewhere in lab data
+    -- even both side by side -- is not a console collection."""
+    dirs = {rel for rel, is_dir, _s, _m in rows if is_dir}
+    files = {rel for rel, is_dir, _s, _m in rows if not is_dir}
+    cand = {rel: SYSTEM_FOLDERS[_basename(rel).lower()] for rel in dirs
+            if _basename(rel).lower() in SYSTEM_FOLDERS
+            # emustation/emulators/mame holds the emulator, not games
+            and not ("/" in rel and _basename(rel.rsplit("/", 1)[0]).lower()
+                     in _NOT_ROM_PARENTS)}
+    siblings: dict[str, int]
+    # emulator data folders inside a system folder (cps1/mame2003/cfg…) are
+    # not systems of their own
+    cand = {rel: spec for rel, spec in cand.items()
+            if "/" not in rel or _ancestor_in(rel.rsplit("/", 1)[0], cand) is None}
+    siblings = {}
+    for rel in cand:
+        parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+        siblings[parent] = siblings.get(parent, 0) + 1
+    return {rel: spec for rel, spec in cand.items()
+            if f"{rel}/gamelist.xml" in files
+            or siblings[rel.rsplit("/", 1)[0] if "/" in rel else ""] >= 3}
+
+
+def frontend_games(rows, label: str) -> tuple[list[dict], set[str]]:
+    """Games inside front-end system folders, and the folders they claimed.
+
+    Each ROM straight inside a system folder is one game; for disc systems
+    the descriptor (.cue/.chd/.iso…) is the game and its .bin tracks are not,
+    and a sub-folder holding a disc is one game. Numbered lists
+    ("001 Donkey Kong Country 2") lose the number when most of the folder is
+    numbered, so `1942.zip` keeps its name."""
+    systems = frontend_systems(rows)
+    if not systems:
+        return [], set()
+    by_dir: dict[str, list] = {}
+    for row in rows:
+        rel = row[0]
+        if "/" in rel:
+            by_dir.setdefault(rel.rsplit("/", 1)[0], []).append(row)
+
+    # files below each direct sub-folder of a disc system, gathered in one
+    # pass over the index
+    disc_subs = {rel for rel, is_dir, _s, _m in rows if is_dir and "/" in rel
+                 and rel.rsplit("/", 1)[0] in systems
+                 and systems[rel.rsplit("/", 1)[0]][2]}
+    under_sub: dict[str, list] = {}
+    if disc_subs:
+        for row in rows:
+            if row[1] or _basename(row[0]).startswith("._"):
+                continue
+            anc = _ancestor_in(row[0].rsplit("/", 1)[0] if "/" in row[0] else "",
+                               disc_subs)
+            if anc:
+                under_sub.setdefault(anc, []).append(row)
+
+    games: list[dict] = []
+    for sysdir, (platform, exts, disc) in systems.items():
+        kids = by_dir.get(sysdir, [])
+        roms = [r for r in kids if not r[1]
+                and not _basename(r[0]).startswith("._")
+                and _rom_ext(_basename(r[0])) in exts]
+        numbered = sum(bool(_LIST_NUMBER_RE.match(_basename(r[0]))) for r in roms)
+        strip = numbered >= 3 and numbered * 2 > len(roms)
+
+        def title_of(name: str) -> str:
+            if name.lower().endswith(".p8.png"):
+                name = name[:-4]
+            t, _tid = clean_rom_name(name) if "." in name else (name, None)
+            t = _DISC_TAG_RE.sub("", t).strip()
+            t = _LIST_NUMBER_RE.sub("", t) if strip else _PADDED_NUMBER_RE.sub("", t)
+            return t or name
+
+        seen: dict[str, dict] = {}
+        for rel, _d, size, mtime in roms:
+            base = _basename(rel)
+            stem = _DISC_TAG_RE.sub("", base.rsplit(".", 1)[0]).strip().lower()
+            if stem in seen:                     # Disc 2 of the same game
+                seen[stem]["size_bytes"] += size or 0
+                continue
+            seen[stem] = {
+                "type": "game", "platform": platform, "title": title_of(base),
+                "title_raw": base, "identifier": None, "rel_path": rel,
+                "drive_label": label, "size_bytes": size or 0,
+                "mtime": mtime or 0.0}
+        if disc:
+            # loose track files whose stem has no descriptor: a bare .bin game
+            for rel, _d, size, mtime in kids:
+                base = _basename(rel)
+                if _d or base.startswith("._") or _ext(base) not in _DISC_TRACK:
+                    continue
+                stem = _DISC_TAG_RE.sub("", base.rsplit(".", 1)[0]).strip().lower()
+                stem = re.sub(r"\s*\(track\s*\d+\)", "", stem)
+                if any(k == stem or k.startswith(stem) or stem.startswith(k)
+                       for k in seen):
+                    continue
+                if _ext(base) == "bin" and not any(
+                        _ext(_basename(o[0])) in ("cue", "ccd") for o in kids):
+                    seen[stem] = {
+                        "type": "game", "platform": platform,
+                        "title": title_of(base), "title_raw": base,
+                        "identifier": None, "rel_path": rel,
+                        "drive_label": label, "size_bytes": size or 0,
+                        "mtime": mtime or 0.0}
+            # one sub-folder per game
+            for rel, is_dir, _s, mtime in kids:
+                base = _basename(rel)
+                if not is_dir or base.lower() in _FRONTEND_SKIP_DIRS \
+                        or base.lower().startswith("mame20"):
+                    continue
+                inner = under_sub.get(rel, [])
+                if not any(_rom_ext(_basename(r[0])) in exts | _DISC_TRACK
+                           for r in inner):
+                    continue
+                seen[rel] = {
+                    "type": "game", "platform": platform,
+                    "title": title_of(base), "title_raw": base,
+                    "identifier": None, "rel_path": rel, "drive_label": label,
+                    "size_bytes": sum(r[2] or 0 for r in inner),
+                    "mtime": max([r[3] or 0 for r in inner] + [mtime or 0])}
+        games.extend(seen.values())
+    return games, set(systems)
+
 # Movies and music are scoped to collection roots — a video/audio file loose
 # in Downloads, node_modules or a game folder is NOT a catalogued title.
 # These match the 6Tb layout (discovered from the drive-xray index); roots only
@@ -344,10 +573,21 @@ def scan_index(db_path: Path, label: str,
     # --- pass 1: identify games ---------------------------------------------
     folder_games: dict[str, dict] = {}   # rel_path -> work (size filled below)
     file_games: list[dict] = []
+    # emulator front-end folders (snes/, mame/, cps2/…) unless a fixed
+    # GAME_ROOT already covers that path
+    fe_games, fe_dirs = frontend_games(
+        [r for r in rows if not under_game_root(r[0])], label)
+    file_games.extend(fe_games)
+
+    def in_frontend(rel: str) -> bool:
+        return _ancestor_in(rel, fe_dirs) is not None
+
     for rel, is_dir, size, mtime in rows:
         base = _basename(rel)
         if base.lower() in _SKIP_NAMES or base.startswith("._"):
             continue  # macOS AppleDouble sidecars (._foo) are not titles
+        if fe_dirs and in_frontend(rel):
+            continue
         hit = under_game_root(rel)
         if hit:
             prefix, platform, unit = hit
