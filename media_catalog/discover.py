@@ -822,6 +822,19 @@ def scan_index(db_path: Path, label: str,
             yield w
 
 
+_SF_DATALESS = 0x40000000          # macOS: file content is only in the cloud
+
+
+def cloud_only(path) -> bool:
+    """True for a OneDrive/iCloud placeholder whose bytes are not on this
+    Mac. Opening one makes the sync client download it first — for a
+    1 GB index that froze the app's page for minutes on every rerun."""
+    try:
+        return bool(getattr(os.stat(path), "st_flags", 0) & _SF_DATALESS)
+    except OSError:
+        return False
+
+
 def registered_dbs() -> list:
     """Every drive-xray .db this machine can see, as [(db_path, label)]:
     the machine-local registry PLUS every valid *.db in drive-xray's
@@ -845,6 +858,9 @@ def registered_dbs() -> list:
         for db in sorted(dxdir.glob("*.db")):
             rp = db.resolve()
             if rp in out:
+                continue
+            if cloud_only(rp):             # don't download it just for a label
+                out[rp] = db.stem
                 continue
             try:
                 conn = sqlite3.connect(db)
@@ -870,6 +886,10 @@ def drive_roots() -> dict:
     out: dict = {}
     dx = _dx_module()
     for db, label in registered_dbs():
+        if cloud_only(db):
+            # only in the cloud: this Mac has not used that index lately, so
+            # its drive is very unlikely to be the one plugged in
+            continue
         try:
             conn = sqlite3.connect(db)
             row = conn.execute("SELECT root_path FROM drive LIMIT 1").fetchone()

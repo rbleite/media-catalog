@@ -294,6 +294,22 @@ if config.has_tmdb():
         st.sidebar.success(f"✓ {res['matched']} capas · {res['missed']} sem match")
         st.cache_resource.clear()
         st.rerun()
+    _nocov = conn.execute(
+        "SELECT COUNT(*) FROM works WHERE type='movie' AND enriched=1"
+        " AND COALESCE(manual,0)=0 AND cover_path IS NULL"
+        " AND provider IN ('tmdb-miss','tmdb')").fetchone()[0]
+    if _nocov and st.sidebar.button(
+            f"🔁 Procurar de novo filmes sem capa ({_nocov})",
+            help="Procura outra vez no TMDB, também pelo título português "
+                 "(\"A Espada Era A Lei\", \"A Fuga das Galinhas PORTUGUESE\")."):
+        from media_catalog.enrich import tmdb
+        prog = st.sidebar.progress(0.0, text="A procurar…")
+        def _cb2(i, n, m, ms):
+            prog.progress(i / max(n, 1), text=f"{i}/{n} · {m} capas")
+        res = _staged(tmdb.retry_movies, config.get("tmdb_api_key"), progress=_cb2)
+        st.sidebar.success(f"✓ {res['matched']} capas · {res['missed']} sem match")
+        st.cache_resource.clear()
+        st.rerun()
     _pends = conn.execute(
         "SELECT COUNT(*) FROM works WHERE type='series' AND enriched=0").fetchone()[0]
     if st.sidebar.button(f"📺 Enriquecer séries via TMDB ({_pends} por fazer)",
@@ -362,7 +378,14 @@ if st.sidebar.button("🎭 Géneros dos álbuns (Deezer)"):
 
 # ID3 tags — read straight off the MP3s, only for drives mounted right now
 from media_catalog import discover as _disc
-_id3_roots = _disc.drive_roots()
+@st.cache_data(ttl=300, show_spinner=False)
+def _mounted_roots() -> dict:
+    """Which indexed drives are plugged in — checked at most every 5 minutes,
+    not on every click (matching a volume to its index reads the disk)."""
+    return _disc.drive_roots()
+
+
+_id3_roots = _mounted_roots()
 _id3_force = st.sidebar.checkbox("↻ Sobrescrever tudo (ID3)", value=False,
                                  help="Por defeito só preenche campos vazios.")
 if st.sidebar.button(

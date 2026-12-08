@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -80,8 +81,157 @@ def search_movie(conn: sqlite3.Connection, title: str, year: int | None,
 
 
 def _norm(s: str) -> str:
-    import re
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    """Lowercase, accents folded, only letters and digits: 'À Procura' and
+    'A Procura' compare equal (file names often drop the accents)."""
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+# Dubbing / edition / release words a file name carries after the title
+# ("A Fuga das Galinhas PORTUGUESE", "Mulan 2-Falado PT-PT by X",
+# "Aladdin Special Edition Audio PT-PT"). Everything from the first one on is
+# cut before searching — never at the very start of the name.
+_JUNK_RE = re.compile(
+    r"(?:\b(?:portuguese|portugu[eê]s|pt-pt|pt-br|pt-portugal|brazilian|"
+    r"audio\s+pt|falado|dublado|legendado|special\s+edition|"
+    r"(?:a\s+)?edi[cç][aã]o\s+(?:especial|platina|mais\s+procurada)|"
+    r"dvd\s+screener|screener|r5|unrated|disneydvdrip|divx|xvid)\b"
+    r"|\s+by\s+|[\[(])", re.I)
+_LEADING_DATE_RE = re.compile(r"^\d{2} \d{2} \d{2} ")   # '05 18 08 V for Vendetta'
+# names that are pieces of a release, not a film: never searched
+_NOT_A_TITLE_RE = re.compile(
+    r"^(?:sample|cd\s*\d+|disc\s*\d+|episode\s*\d+|original media|\d+)$", re.I)
+
+
+def search_title(title: str) -> str:
+    """The part of a catalogue title worth sending to TMDB."""
+    t = _LEADING_DATE_RE.sub("", (title or "").strip())
+    m = _JUNK_RE.search(t)
+    if m and m.start() > 0:
+        t = t[: m.start()]
+    t = re.sub(r"\s+SE$", "", t.strip(" -_.[]()"))       # 'The Lion King SE'
+    return re.sub(r"\s+", " ", t).strip(" -_.") or (title or "").strip()
+
+
+_ARTICLES = re.compile(r"^(?:the|a|o|as|os|um|uma|le|la|el)\s+", re.I)
+
+
+def _forms(name: str | None) -> set[str]:
+    """A title with and without its leading article ('À Procura de Nemo' is
+    filed as 'A Procura De Nemo' or 'Procura de Nemo')."""
+    if not name:
+        return set()
+    return {n for n in (_norm(name), _norm(_ARTICLES.sub("", name))) if n}
+
+
+def _title_matches(query: str, cand: dict) -> tuple[int, str | None]:
+    """(score, the candidate title the file name spells). 2 = the whole
+    Portuguese, English or original title; 1 = only the part before a
+    subtitle ('A Idade do Gelo 2: Descongelados' filed as 'Idade do Gelo 2');
+    0 = no match. A whole-title match beats a subtitle one, so 'Madagascar'
+    is the 2005 film, not 'Madagascar: Escape 2 Africa'."""
+    q = _forms(query)
+    if not q:
+        return 0, None
+    keys = ("title_pt", "title", "original_title")
+    for key in keys:
+        if q & _forms(cand.get(key)):
+            return 2, cand.get(key)
+    for key in keys:
+        parts = re.split(r"\s*[:–—]\s*|\s+-\s+", cand.get(key) or "")
+        if len(parts) > 1 and q & (_forms(parts[0]) | _forms(parts[-1])):
+            return 1, cand.get(key)
+    return 0, None
+
+
+def _search_cached(conn, q: str, year: int | None, lang: str,
+                   api_key: str) -> list[dict]:
+    key = f"s2|{lang}|{q.lower()}|{year or ''}"
+    cached = _cache_get(conn, key)
+    if cached is not None:
+        return cached.get("results", [])
+    url = (f"{_API}/search/movie?api_key={api_key}"
+           f"&query={urllib.parse.quote(q)}&language={lang}")
+    if year:
+        url += f"&year={year}"
+    data = _http_json(url)
+    if data is None:                       # network error: don't cache a miss
+        return []
+    keep = ("id", "title", "original_title", "release_date", "poster_path",
+            "overview", "vote_average", "vote_count", "genre_ids")
+    res = [{k: r.get(k) for k in keep} for r in (data.get("results") or [])[:8]]
+    _cache_put(conn, key, {"results": res})
+    conn.commit()
+    return res
+
+
+def _year_of(c: dict) -> int | None:
+    rel = c.get("release_date") or ""
+    return int(rel[:4]) if rel[:4].isdigit() else None
+
+
+def find_movie(conn, title: str, year: int | None,
+               api_key: str) -> dict | None:
+    """Best TMDB film for a catalogue title, searched in English and in
+    European Portuguese so 'A Espada Era A Lei' finds The Sword in the Stone.
+
+    With a year: the best-named result released within ±1 year (none →
+    no match: 'The Adventures Of Tintin 1991' is the TV series, not the
+    2011 film). Without one: only a result whose English, Portuguese or original title the file name
+    spells, the most voted if several do. The returned dict carries `show`:
+    the Portuguese title when that is what the file is named after."""
+    q = search_title(title)
+    if _NOT_A_TITLE_RE.match(q) or not _norm(q):
+        return None
+    cands: dict[int, dict] = {}
+    order: list[int] = []
+
+    def gather(y):
+        for lang in ("en-US", "pt-PT"):
+            for r in _search_cached(conn, q, y, lang, api_key):
+                c = cands.setdefault(r["id"], dict(r))
+                if lang == "pt-PT":
+                    c["title_pt"] = r.get("title")
+                    c["poster_pt"] = r.get("poster_path")
+                    c["overview_pt"] = r.get("overview")
+                if r["id"] not in order:
+                    order.append(r["id"])
+
+    best = None
+    if year:
+        # TMDB's year filter is exact; the ±1 tolerance needs a plain search
+        for y in (year, None):
+            gather(y)
+            ok = [cands[i] for i in order
+                  if _year_of(cands[i]) and abs(_year_of(cands[i]) - year) <= 1]
+            if ok:
+                break
+        if ok:
+            best = max(ok, key=lambda c: (_title_matches(q, c)[0],
+                                          -ok.index(c)))
+    elif len(_norm(q)) >= 4:
+        gather(None)
+        named = [(s, c) for c in cands.values()
+                 for s in [_title_matches(q, c)[0]] if s]
+        if named:
+            votes = lambda c: c.get("vote_count") or 0
+            best = max(named, key=lambda sc: (sc[0], votes(sc[1])))[1]
+            # an obscure exact namesake loses to a far better-known film
+            # filed under its subtitle ('New Moon' 1940 vs Twilight: New Moon)
+            alt = max((c for s, c in named if s == 1), key=votes, default=None)
+            if alt is not None and votes(alt) > 20 * max(votes(best), 1):
+                best = alt
+    if best is None:
+        return None
+    _, spelled = _title_matches(q, best)
+    pt = bool(spelled) and spelled == best.get("title_pt") \
+        and _norm(spelled) != _norm(best.get("title"))
+    out = dict(best)
+    out["show"] = best.get("title_pt") if pt else (best.get("title") or q)
+    out["poster"] = (best.get("poster_pt") if pt else None) or best.get("poster_path")
+    out["about"] = (best.get("overview_pt") if pt else None) or best.get("overview")
+    return out
 
 
 def _acceptable(best: dict, title: str, year: int | None) -> bool:
@@ -315,6 +465,29 @@ def _download_cover(conn, poster_path: str) -> str | None:
     return covers.store_from_source(conn, f"tmdb:{poster_path}", _get)
 
 
+def reset_movie_misses(conn: sqlite3.Connection) -> int:
+    """Queue films with no cover for another TMDB pass: earlier misses and
+    matches that came without a poster. Hand-fixed rows stay as they are."""
+    from media_catalog.discover import _clean_movie_title
+    rows = conn.execute(
+        "SELECT id, rel_path FROM works WHERE type='movie'"
+        " AND COALESCE(manual,0)=0 AND cover_path IS NULL"
+        " AND provider IN ('tmdb-miss','tmdb')").fetchall()
+    for wid, rel in rows:
+        # the year again from the file name: a poster-less match had put
+        # the wrong film's year there
+        year = _clean_movie_title(rel.replace("\\", "/").rsplit("/", 1)[-1])[1]
+        conn.execute("UPDATE works SET enriched=0, year=? WHERE id=?", (year, wid))
+    conn.commit()
+    return len(rows)
+
+
+def retry_movies(conn: sqlite3.Connection, api_key: str, progress=None) -> dict:
+    """Search TMDB again for every film still without a cover."""
+    reset_movie_misses(conn)
+    return enrich_movies(conn, api_key, progress=progress)
+
+
 def enrich_movies(conn: sqlite3.Connection, api_key: str,
                   limit: int | None = None, sleep: float = 0.05,
                   progress=None) -> dict:
@@ -328,31 +501,31 @@ def enrich_movies(conn: sqlite3.Connection, api_key: str,
     matched = missed = 0
     now = datetime.datetime.now().isoformat(timespec="seconds")
     for i, (wid, title, year) in enumerate(rows):
-        best = search_movie(conn, title, year, api_key)
-        if best and best.get("id") and _acceptable(best, title, year):
-            poster = best.get("poster_path")
+        best = find_movie(conn, title, year, api_key)
+        if best and best.get("id"):
+            poster = best.get("poster")
             cover = _download_cover(conn, poster) if poster else None
             gnames = ", ".join(
                 genres.get(g, "") for g in (best.get("genre_ids") or [])
             ).strip(", ")
-            rel = best.get("release_date") or ""
-            byear = int(rel[:4]) if rel[:4].isdigit() else year
+            byear = _year_of(best) or year
             conn.execute(
                 "UPDATE works SET title=?, year=?, genre=?, cover_path=?,"
                 " identifier=?, provider='tmdb', enriched=1, extra_json=?,"
                 " updated_at=? WHERE id=?",
-                (best.get("title") or title, byear, gnames or None, cover,
+                (best["show"], byear, gnames or None, cover,
                  f"tmdb:{best['id']}", json.dumps({
-                     "overview": best.get("overview"),
+                     "overview": best.get("about"),
                      "vote_average": best.get("vote_average"),
                      "poster_path": poster,
                  }), now, wid),
             )
             matched += 1
         else:
+            # keep the name, minus the 'PORTUGUESE'/'PT-PT' tail
             conn.execute(
-                "UPDATE works SET enriched=1, provider='tmdb-miss', updated_at=?"
-                " WHERE id=?", (now, wid))
+                "UPDATE works SET title=?, enriched=1, provider='tmdb-miss',"
+                " updated_at=? WHERE id=?", (search_title(title), now, wid))
             missed += 1
         if i % 20 == 0:
             conn.commit()
